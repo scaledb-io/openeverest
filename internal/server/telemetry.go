@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -23,6 +24,9 @@ const (
 
 	// delay the initial metrics to prevent flooding in case of many restarts.
 	initialMetricsDelay = 5 * time.Minute
+
+	// telemetryHTTPTimeout is the maximum time allowed for a single telemetry request.
+	telemetryHTTPTimeout = 10 * time.Second
 
 	numEngineTypes = 3
 )
@@ -62,14 +66,25 @@ func (e *EverestServer) report(ctx context.Context, baseURL string, data Telemet
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{Timeout: telemetryHTTPTimeout}
+	resp, err := client.Do(req)
 	if err != nil {
 		e.l.Error(errors.Join(err, errors.New("failed to send telemetry request")))
 		return err
 	}
-	defer resp.Body.Close() //nolint:errcheck
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			e.l.Warnw("Failed to close telemetry response body", "error", err)
+		}
+	}()
 	if resp.StatusCode != http.StatusOK {
-		e.l.Info("Telemetry service responded with http status ", resp.StatusCode)
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if readErr != nil {
+			e.l.Warnw("Failed to read telemetry error response body", "error", readErr)
+		}
+		e.l.Infow("Telemetry service responded with non-OK status",
+			"status", resp.StatusCode,
+			"body", string(respBody))
 	}
 	return nil
 }
