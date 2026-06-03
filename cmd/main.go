@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
@@ -38,7 +39,11 @@ const (
 
 func main() {
 	logger := logger.MustInitLogger(true, "everest")
-	defer logger.Sync() //nolint:errcheck
+	defer func() {
+		if err := logger.Sync(); err != nil {
+			fmt.Fprintf(os.Stderr, "warn: failed to sync logger: %v\n", err)
+		}
+	}()
 	l := logger.Sugar()
 
 	// This is required because controller-runtime requires a logger

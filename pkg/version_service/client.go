@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"net/http"
 	"net/url"
 	"slices"
@@ -90,7 +91,11 @@ func (c *versionServiceClient) GetSupportedEngineVersions(ctx context.Context, o
 	if err != nil {
 		return nil, errors.Join(err, errors.New("could not retrieve version response"))
 	}
-	defer res.Body.Close() //nolint:errcheck
+	defer func() {
+		if err := res.Body.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "warn: failed to close version service response body: %v\n", err)
+		}
+	}()
 
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("invalid response from version service endpoint http %d", res.StatusCode)
@@ -151,7 +156,11 @@ func (c *versionServiceClient) GetEverestMetadata(ctx context.Context) (*percona
 	if err != nil {
 		return nil, errors.Join(err, errors.New("could not retrieve Everest metadata"))
 	}
-	defer res.Body.Close() //nolint:errcheck
+	defer func() {
+		if err := res.Body.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "warn: failed to close Everest metadata response body: %v\n", err)
+		}
+	}()
 
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("invalid response from Everest metadata endpoint http %d", res.StatusCode)
