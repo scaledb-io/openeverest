@@ -309,6 +309,36 @@ func resolveRepo(version, chartName, repoURL string) (*chart.Chart, error) {
 	return chart, nil
 }
 
+// downloadChart downloads a Helm chart to cacheDir and removes any partial
+// archive left on failure so the next call re-attempts the download cleanly.
+func downloadChart(name, version, cacheDir, repository string) error {
+	file := path.Join(cacheDir, fmt.Sprintf("%s-%s.tgz", name, version))
+	actionConfig := &action.Configuration{}
+	pull := action.NewPullWithOpts(action.WithConfig(actionConfig))
+	pull.Settings = settings
+	pull.Version = version
+	pull.DestDir = cacheDir
+	pull.RepoURL = repository
+	if _, err := pull.Run(name); err != nil {
+		// Clean up any partial archive so the next invocation re-downloads.
+		if removeErr := os.Remove(file); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			return errors.Join(err, fmt.Errorf("failed to remove partial chart cache: %w", removeErr))
+		}
+		return err
+	}
+	return nil
+}
+
+// openAndLoadChart opens and parses a cached Helm chart archive.
+func openAndLoadChart(file string) (*chart.Chart, error) {
+	f, err := os.Open(file) //nolint:gosec
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck
+	return loader.LoadArchive(f)
+}
+
 // newChartFromRemoteWithCache downloads the chart from the remote repository and caches it.
 func newChartFromRemoteWithCache(version, name string, repository string) (*chart.Chart, error) {
 	cacheDir, err := everestctlCacheDir()
@@ -321,25 +351,26 @@ func newChartFromRemoteWithCache(version, name string, repository string) (*char
 		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-
-		// Download the chart from remote repository
-		actionConfig := &action.Configuration{}
-		pull := action.NewPullWithOpts(action.WithConfig(actionConfig))
-		pull.Settings = settings
-		pull.Version = version
-		pull.DestDir = cacheDir
-		pull.RepoURL = repository
-		if _, err = pull.Run(name); err != nil {
+		if err = downloadChart(name, version, cacheDir, repository); err != nil {
 			return nil, err
 		}
 	}
 
-	f, err := os.Open(file) //nolint:gosec
+	ch, err := openAndLoadChart(file)
 	if err != nil {
-		return nil, err
+		// The cached archive is corrupt (e.g. interrupted download on a previous run).
+		// Evict it and retry the download once.
+		if removeErr := os.Remove(file); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			return nil, fmt.Errorf("corrupt cached chart and cache eviction failed: %w",
+				errors.Join(err, removeErr))
+		}
+		if dlErr := downloadChart(name, version, cacheDir, repository); dlErr != nil {
+			return nil, fmt.Errorf("corrupt cached chart and re-download failed: %w",
+				errors.Join(err, dlErr))
+		}
+		return openAndLoadChart(file)
 	}
-	defer f.Close() //nolint:errcheck
-	return loader.LoadArchive(f)
+	return ch, nil
 }
 
 func everestctlCacheDir() (string, error) {
